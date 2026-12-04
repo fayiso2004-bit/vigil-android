@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Vigil" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/stone_950</item>
+        <item name="android:statusBarColor">@color/stone_950</item>
+        <item name="android:navigationBarColor">@color/stone_950</item>
+        <item name="android:windowSplashScreenBackground">@color/stone_950</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_vigil_mark</item>
+    </style>
+</resources>
