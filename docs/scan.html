@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#141516"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Vigil">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="apple-touch-icon.png"><title>Vigil</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Roboto+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--s950:#141516;--s900:#1c1d1f;--s700:#3a3c3f;--s400:#8e9094;--s100:#e9e8e5;--caution:#e8a317;box-sizing:border-box}
+*{box-sizing:inherit;margin:0}html,body{height:100%;background:var(--s950);color:var(--s100);font-family:-apple-system,Inter,Roboto,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
+.heavy{font-family:"Roboto Condensed","Arial Narrow",sans-serif;font-weight:700;text-transform:uppercase;letter-spacing:2px}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+.top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top,0px) + 8px) 12px 0;display:flex;justify-content:space-between;align-items:center}.lg{display:flex;align-items:center}.ic{width:48px;height:48px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center}.ic:active{background:transparent}
+.logo{font-size:26px;letter-spacing:3px;margin-left:4px}.chip{border:1px solid var(--s700);border-radius:4px;background:#141516cc;padding:6px 10px;font-size:12px;letter-spacing:1px;color:var(--s400);text-transform:uppercase}
+.frame{position:fixed;left:7%;right:7%;top:50%;aspect-ratio:1.6;transform:translateY(-50%);pointer-events:none;
+ background:linear-gradient(#e9e8e5cc,#e9e8e5cc) 0 0/34px 3px no-repeat,linear-gradient(#e9e8e5cc,#e9e8e5cc) 0 0/3px 34px no-repeat,linear-gradient(#e9e8e5cc,#e9e8e5cc) 100% 0/34px 3px no-repeat,linear-gradient(#e9e8e5cc,#e9e8e5cc) 100% 0/3px 34px no-repeat,linear-gradient(#e9e8e5cc,#e9e8e5cc) 0 100%/34px 3px no-repeat,linear-gradient(#e9e8e5cc,#e9e8e5cc) 0 100%/3px 34px no-repeat,linear-gradient(#e9e8e5cc,#e9e8e5cc) 100% 100%/34px 3px no-repeat,linear-gradient(#e9e8e5cc,#e9e8e5cc) 100% 100%/3px 34px no-repeat}
+.bottom{position:fixed;left:0;right:0;bottom:0;padding:18px 24px calc(env(safe-area-inset-bottom,0px) + 24px);text-align:center}
+.hint{font-size:14px;margin-bottom:14px}
+button{font:inherit;color:var(--s100);background:#141516cc;border:1.5px solid var(--s100);height:56px;padding:0 28px;font-size:17px;border-radius:4px;cursor:pointer}
+button:active{background:var(--s700)}button.fill{background:var(--s100);color:var(--s950)}button.wide{width:100%}
+.layer{position:fixed;inset:0;display:none;flex-direction:column;background:var(--s950);padding:calc(env(safe-area-inset-top,0px) + 24px) 24px calc(env(safe-area-inset-bottom,0px) + 24px)}
+.layer.on{display:flex}.mid{justify-content:center}.layer h1{font-size:44px}
+.lead{color:var(--s400);margin:14px 0 24px;line-height:1.45}
+#rawtext{flex:1;overflow:auto;border:1px solid var(--s700);background:var(--s900);padding:12px;margin:12px 0;font:13px ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
+.note{font-size:13px;color:var(--caution)}.gap{height:10px}.err{color:var(--caution);min-height:1.4em;margin:12px 0;line-height:1.4}
+input{width:100%;height:56px;background:var(--s900);border:1.5px solid var(--s700);color:var(--s100);border-radius:4px;padding:0 14px;font:20px ui-monospace,Menlo,monospace}
+input:focus{outline:none;border-color:var(--s100)}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video><div class="frame"></div>
+<div class="top"><div class="lg"><button class="ic" id="menu" aria-label="Menu"><svg width="24" height="24" viewBox="0 0 24 24" stroke="#e9e8e5" stroke-width="2" stroke-linecap="square"><path d="M2.4 6h19.2M2.4 12h19.2M2.4 18h19.2"/></svg></button><div class="logo heavy">Vigil</div></div><div class="chip">Capture mode</div></div>
+<div class="bottom"><div class="hint" id="hint">Hold the barcode or the printed code lines in the frame</div><button id="torch" class="heavy" hidden>Torch off</button></div>
+
+<div class="layer mid on" id="start"><h1 class="heavy">Vigil</h1>
+<p class="lead">Point the camera at an ID. It reads the barcode, or the printed code lines if there is no barcode, and shows exactly what it read. Nothing leaves this phone.</p>
+<button class="fill heavy wide" id="go">Start camera</button><p class="err" id="err"></p></div>
+
+<div class="layer" id="raw"><div class="heavy" style="font-size:40px" id="rawkind"></div>
+<div class="note">This is personal data. Do not share a real person's card.</div><div id="rawtext"></div>
+<button class="wide heavy" id="copy">Copy</button><div class="gap"></div><button class="wide fill heavy" id="again">Scan again</button></div>
+
+<div class="layer mid" id="term"><h1 class="heavy">Connect a terminal</h1>
+<p class="lead">The terminal decides allowed or rejected. On the same Wi-Fi, type its address. Its own page opens and you pair with the 6-digit code.</p>
+<input id="addr" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="192.168.1.50"><p class="err" id="terr"></p>
+<button class="fill heavy wide" id="open">Open terminal</button><div class="gap"></div><button class="heavy wide" id="tcancel">Cancel</button></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const ZX = "https://cdn.jsdelivr.net/npm/zxing-wasm@2/dist/", TS = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+const FORMATS = ["PDF417","QRCode","Code128","Code39","DataMatrix","EAN13","EAN8","Aztec","ITF"];
+let stream, track, busy = false, lastText = "", lastSeen = 0, running = false, ocr = null, ocrBusy = false, lastOcr = 0, lastMrz = null, decErr = 0;
+const store = { get(k){try{return localStorage.getItem(k)}catch(e){return null}}, set(k,v){try{localStorage.setItem(k,v)}catch(e){}} };
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+function beep(f, ms) { try { const a = new (window.AudioContext||window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
+  o.frequency.value = f; g.gain.value = .15; o.connect(g); g.connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, ms); } catch(e){} }
+function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch(e){} }
+const load = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => no(new Error("Could not load the scanner library. Check the internet.")); document.head.appendChild(s); });
+
+/* same rules as Mrz.kt on Android */
+function findMrz(raw) {
+  const clean = s => s.toUpperCase().replace(/\s/g, "").replace(/[«‹〈]/g, "<");
+  const l = raw.map(clean).filter(s => s.length >= 30 && s.length <= 44 && /^[A-Z0-9<]+$/.test(s));
+  for (let i = 0; i < l.length; i++) {
+    if (i + 2 < l.length && l[i].length === 30 && l[i+1].length === 30 && l[i+2].length === 30 && "IAC".includes(l[i][0])) return l[i] + "\n" + l[i+1] + "\n" + l[i+2];
+    if (i + 1 < l.length && l[i].length === l[i+1].length && (l[i].length === 36 || l[i].length === 44) && "IACP".includes(l[i][0])) return l[i] + "\n" + l[i+1];
+  }
+  return null;
+}
+async function initOcr() {
+  try { await load(TS); const w = await Tesseract.createWorker("eng");
+    await w.setParameters({tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<", preserve_interword_spaces: "0"}); ocr = w; } catch (e) { ocr = null; }
+}
+async function readMrz(c) {
+  if (!ocr || ocrBusy || Date.now() - lastOcr < 900) return null;
+  ocrBusy = true; lastOcr = Date.now();
+  try { const r = await ocr.recognize(c); const m = findMrz((r.data.text || "").split("\n"));
+    if (m && m === lastMrz) { lastMrz = null; return {text: m, kind: "MRZ"}; } lastMrz = m; } catch (e) {} finally { ocrBusy = false; }
+  return null;
+}
+async function loop() {
+  const v = $("v"), c = document.createElement("canvas"), ctx = c.getContext("2d", {willReadFrequently: true});
+  running = true;
+  while (running) {
+    await new Promise(r => setTimeout(r, 120));
+    if (busy || !v.videoWidth) continue;
+    const k = Math.min(1, 1600 / v.videoWidth); c.width = v.videoWidth * k; c.height = v.videoHeight * k;
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    let s = null;
+    try { const r = await ZXingWASM.readBarcodes(ctx.getImageData(0, 0, c.width, c.height), {formats: FORMATS, tryHarder: true, maxNumberOfSymbols: 1});
+      if (r.length && r[0].isValid && r[0].text) s = {text: r[0].text, kind: r[0].format.toUpperCase()}; decErr = 0; }
+    catch (e) { if (++decErr === 25) $("hint").textContent = "Scanner problem: " + (e && e.message || e); }
+    if (!s) s = await readMrz(c);
+    if (s) onScan(s);
+  }
+}
+function onScan(s) {
+  const now = Date.now();
+  if (s.text === lastText && now - lastSeen < 2500) { lastSeen = now; return; }
+  lastText = s.text; lastSeen = now; busy = true; buzz(30); beep(880, 90);
+  $("rawkind").textContent = s.kind;
+  $("rawtext").textContent = s.text.replace(/\x1e/g, "<RS>").replace(/\r/g, "<CR>").replace(/\x00/g, "<NUL>");
+  $("raw").classList.add("on");
+}
+$("again").onclick = () => { $("raw").classList.remove("on"); setTimeout(() => busy = false, 300); };
+$("copy").onclick = async () => {
+  const t = $("rawtext").textContent; let done = false;
+  try { await Promise.race([navigator.clipboard.writeText(t), new Promise((_, no) => setTimeout(no, 800))]); done = true; } catch (e) {}
+  if (!done) { try { const a = document.createElement("textarea"); a.value = t; a.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(a); a.select(); done = document.execCommand("copy"); a.remove(); } catch (e) {} }
+  $("copy").textContent = done ? "Copied" : "Copy not allowed"; setTimeout(() => $("copy").textContent = "Copy", 1500);
+};
+$("torch").onclick = async () => { const on = $("torch").dataset.on !== "1";
+  try { await track.applyConstraints({advanced: [{torch: on}]}); $("torch").dataset.on = on ? "1" : ""; $("torch").textContent = on ? "Torch on" : "Torch off"; } catch (e) {} };
+
+$("go").onclick = async () => {
+  $("err").textContent = "";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: "environment"}, width: {ideal: 1920}, height: {ideal: 1080}}});
+    track = stream.getVideoTracks()[0]; $("v").srcObject = stream; await $("v").play();
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.torch) $("torch").hidden = false;
+    if (caps.focusMode && caps.focusMode.includes("continuous")) track.applyConstraints({advanced: [{focusMode: "continuous"}]}).catch(() => {});
+    await load(ZX + "iife/reader/index.js");
+    await ZXingWASM.prepareZXingModule({overrides: {locateFile: (p, pre) => p.endsWith(".wasm") ? ZX + "reader/zxing_reader.wasm" : pre + p}, fireImmediately: true});
+    $("start").classList.remove("on"); if (!running) loop(); initOcr();
+  } catch (e) { $("err").textContent = e && e.name === "NotAllowedError" ? "Camera blocked. Allow the camera for Vigil in Settings > Safari > Camera." : (e.message || "Could not start the camera."); }
+};
+
+$("addr").value = store.get("vigil_addr") || "";
+$("menu").onclick = () => { $("terr").textContent = ""; $("term").classList.add("on"); };
+$("tcancel").onclick = () => $("term").classList.remove("on");
+function openTerm() {
+  let a = $("addr").value.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  if (!/^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(a)) { $("terr").textContent = "Type the terminal address, like 192.168.1.50"; return; }
+  if (!/:\d+$/.test(a)) a += ":8443";
+  store.set("vigil_addr", $("addr").value.trim()); location.href = "https://" + a;
+}
+$("open").onclick = openTerm; $("addr").onkeydown = e => { if (e.key === "Enter") openTerm(); };
+if (!window.isSecureContext && location.hostname !== "localhost") $("err").textContent = "Open this page with https:// so the camera works.";
+</script></body></html>

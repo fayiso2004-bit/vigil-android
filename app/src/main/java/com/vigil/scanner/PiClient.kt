@@ -15,8 +15,8 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-const val API = 2
-const val APP_VERSION = "0.3.1"
+const val API = 3
+const val APP_VERSION = "0.3.6"
 
 enum class Why { UNREACHABLE, PINNED, REVOKED, CLOCK, UNAUTH, FORBIDDEN, BADCODE, RATE, BAD, SERVER }
 
@@ -26,10 +26,16 @@ sealed interface Res {
 }
 
 sealed interface Answer {
-    data class Ok(val allowed: Boolean, val reason: String) : Answer
+    data class Ok(val allowed: Boolean, val reason: String, val faceCheck: Boolean = false) : Answer
     data object Ignored : Answer
     data class Down(val why: String) : Answer
     data class Problem(val why: Why) : Answer
+}
+
+sealed interface FaceAnswer {
+    data class Verdict(val verdict: String, val reason: String, val score: Double?, val needs: Double?, val retry: Boolean) : FaceAnswer
+    data class Down(val why: String) : FaceAnswer
+    data class Problem(val why: Why) : FaceAnswer
 }
 
 /** The terminal's certificate is self-made. We do not trust any authority: we trust one fingerprint,
@@ -48,6 +54,19 @@ private class Pin(private val want: String?, private val seen: Array<String?>) :
 
 /** Talks to the Pi. The phone only sends the raw code. The Pi decides. Anything odd means not allowed. */
 object PiClient {
+    /** One TLS setup per paired terminal, reused for every request: a new SSLContext each time made every scan (and every
+     *  5-second status check) pay the full set-up and a full handshake. Pairing (want == null) still gets a fresh one, because it must learn the fingerprint. */
+    private val factories = java.util.concurrent.ConcurrentHashMap<String, javax.net.ssl.SSLSocketFactory>()
+    private val acceptAnyHost = HostnameVerifier { _, _ -> true }     // identity is the pinned fingerprint
+    private fun factory(want: String?, seen: Array<String?>): javax.net.ssl.SSLSocketFactory {
+        fun make(w: String?, s: Array<String?>): javax.net.ssl.SSLSocketFactory {
+            val ctx = SSLContext.getInstance("TLS")
+            ctx.init(null, arrayOf<TrustManager>(Pin(w, s)), SecureRandom())
+            return ctx.socketFactory
+        }
+        return if (want == null) make(null, seen) else factories.getOrPut(want) { make(want, arrayOfNulls<String>(1)) }
+    }
+
     private fun isCert(e: Throwable): Boolean {
         var t: Throwable? = e
         var n = 0
@@ -84,10 +103,8 @@ object PiClient {
         return try {
             c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
             if (c is HttpsURLConnection) {
-                val ctx = SSLContext.getInstance("TLS")
-                ctx.init(null, arrayOf<TrustManager>(Pin(want, seen)), SecureRandom())
-                c.sslSocketFactory = ctx.socketFactory
-                c.hostnameVerifier = HostnameVerifier { _, _ -> true }   // identity is the pinned fingerprint
+                c.sslSocketFactory = factory(want, seen)
+                c.hostnameVerifier = acceptAnyHost
             }
             c.connectTimeout = connectMs; c.readTimeout = readMs
             c.requestMethod = method; c.instanceFollowRedirects = false
@@ -103,8 +120,14 @@ object PiClient {
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
             parse(code, text)
         } catch (e: Exception) {
-            if (isCert(e)) Res.Err(Why.PINNED, "The terminal's certificate is not the one this phone paired with")
-            else Res.Err(Why.UNREACHABLE, "Terminal not reachable")
+            when {
+                isCert(e) -> Res.Err(Why.PINNED, "The terminal's certificate is not the one this phone paired with")
+                e is java.net.SocketTimeoutException -> Res.Err(Why.UNREACHABLE, "Terminal did not answer in time")
+                e is java.net.UnknownHostException -> Res.Err(Why.UNREACHABLE, "Terminal address not found")
+                e is java.net.ConnectException -> Res.Err(Why.UNREACHABLE, "Terminal refused the connection (is it switched on and running?)")
+                e is javax.net.ssl.SSLException -> Res.Err(Why.UNREACHABLE, "Secure connection to the terminal failed")
+                else -> Res.Err(Why.UNREACHABLE, "Terminal not reachable")
+            }
         } finally {
             try { c?.disconnect() } catch (e: Exception) { }
         }
@@ -139,7 +162,7 @@ object PiClient {
             is Res.Ok -> {
                 val why = r.j.optString("reason", "")
                 when (r.j.optString("result")) {
-                    "allowed" -> Answer.Ok(true, why)
+                    "allowed" -> Answer.Ok(true, why, r.j.optBoolean("face_check", false))
                     "rejected" -> Answer.Ok(false, why)
                     "ignored" -> Answer.Ignored
                     else -> Answer.Down("Unexpected answer")
@@ -151,6 +174,27 @@ object PiClient {
             }
         }
     }
+
+    /** Face match: sends one picture of the card's photo side. The terminal compares it with the face at its camera. */
+    fun face(c: Creds, jpeg: ByteArray): FaceAnswer {
+        val body = JSONObject().put("photo", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
+        return when (val r = call(c, "POST", "/face", body, 12000)) {
+            is Res.Ok -> FaceAnswer.Verdict(
+                r.j.optString("face", "unknown"), r.j.optString("reason", ""),
+                if (r.j.has("score")) r.j.optDouble("score") else null,
+                if (r.j.has("needs")) r.j.optDouble("needs") else null,
+                r.j.optBoolean("retry", true),
+            )
+            is Res.Err -> when (r.kind) {
+                Why.REVOKED, Why.UNAUTH, Why.CLOCK, Why.PINNED -> FaceAnswer.Problem(r.kind)
+                else -> FaceAnswer.Down(r.msg)
+            }
+        }
+    }
+
+    /** The final answer after the face step. Only now does the terminal show green, buzz and open anything. how: match, skipped, override. */
+    fun verdict(c: Creds, allow: Boolean, how: String): Res =
+        call(c, "POST", "/verdict", JSONObject().put("allow", allow).put("how", how), 6000)
 
     suspend fun api(c: Creds, method: String, path: String, body: JSONObject? = null): Res =
         withContext(Dispatchers.IO) { call(c, method, path, body, 8000) }

@@ -60,11 +60,16 @@ import org.json.JSONObject
 enum class Dest { SCAN, PAIR, PIN, ADMIN, SCANS, ALLOWED, PHONES, TEST, SETTINGS, ABOUT }
 enum class Kind { ALLOWED, REJECTED, DOWN, DUP }
 enum class Problem { REVOKED, CLOCK, VERSION, CERT }
+enum class FaceKind { MATCH, MISMATCH, UNKNOWN }
 
 sealed interface UI {
     data object Scanning : UI
     data class Raw(val s: Scan) : UI
     data class Result(val kind: Kind, val reason: String) : UI
+    /** After the back scan is accepted, when the terminal has face match on: waiting for a picture of the card's photo side.
+     *  The verdict is held back until this step is done, so the person gets one calm answer at the end. */
+    data object Face : UI
+    data class FaceDone(val kind: FaceKind, val detail: String) : UI
 }
 
 class MainActivity : ComponentActivity() {
@@ -99,6 +104,9 @@ fun App(act: MainActivity) {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     var ui by remember { mutableStateOf<UI>(UI.Scanning) }
     var busy by remember { mutableStateOf(false) }
+    var faceReason by remember { mutableStateOf("") }      // the terminal's allowed reason, shown as the verdict after the face step
+    var faceBusy by remember { mutableStateOf(false) }
+    var faceLast by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<Problem?>(null) }
     var status by remember { mutableStateOf<JSONObject?>(null) }
     var linkUp by remember { mutableStateOf<Boolean?>(null) }
@@ -165,7 +173,85 @@ fun App(act: MainActivity) {
             }
         }
     }
-    LaunchedEffect(ui) { if (ui is UI.Result) { delay(1500); ui = UI.Scanning } }
+    // leaving the face check: the same card must leave the frame before it can be scanned again
+    fun endFace() { lastSeen = System.currentTimeMillis(); ui = UI.Scanning }
+    // The terminal holds an allowed card (no green light, no buzzer) until it hears how the face step ended.
+    // how: match | skipped | override. Allowed shows the green verdict only after the terminal confirmed it.
+    var verdictBusy by remember { mutableStateOf(false) }
+    suspend fun finish(allow: Boolean, how: String) {
+        if (verdictBusy) return
+        verdictBusy = true
+        try {
+            val c = creds
+            val r = if (c == null) null else withContext(Dispatchers.IO) { PiClient.verdict(c, allow, how) }
+            if (!allow) { endFace(); return }
+            if (r is Res.Ok && r.j.optString("result") == "allowed") {
+                fb.allowed(); ui = UI.FaceDone(FaceKind.MATCH, faceReason)
+            } else {
+                fb.error(); ui = UI.Result(Kind.DOWN, "No confirmation from the terminal. Check the terminal, then scan the card again if it did not open.")
+            }
+        } finally { verdictBusy = false }
+    }
+    fun skipFace() { scope.launch { finish(true, "skipped") } }          // no face check, staff chose to go on
+    fun overrideFace() { scope.launch { finish(true, "override") } }     // face did not match, staff allow anyway
+    fun refuseFace() { scope.launch { finish(false, "match") } }         // staff do not allow
+
+    LaunchedEffect(ui) {
+        when (val u = ui) {
+            is UI.Result -> {
+                delay(1500)
+                ui = UI.Scanning
+            }
+            UI.Face -> {
+                delay(12000)                     // no usable picture in time: tell staff to check by eye
+                if (ui is UI.Face) ui = UI.FaceDone(FaceKind.UNKNOWN, faceLast.ifBlank { "No photo seen on the card." })
+            }
+            is UI.FaceDone -> {
+                if (u.kind == FaceKind.MATCH) { delay(1500); endFace() }
+            }
+            else -> {}
+        }
+    }
+
+    // face check: a picture of the card's photo side goes to the terminal, which compares it with the face at its camera.
+    // The face result never rejects by itself: a match sends "allowed", anything else waits for staff (ALLOW ANYWAY / DO NOT ALLOW).
+    suspend fun applyFace(a: FaceAnswer) {
+        if (ui !is UI.Face) return                    // skipped or timed out while the terminal was thinking
+        when (a) {
+            is FaceAnswer.Verdict -> {
+                if (a.verdict == "match") {
+                    finish(true, "match")
+                } else if (a.verdict == "mismatch") {
+                    fb.rejected()
+                    val s = a.score; val n = a.needs
+                    val detail = if (s != null && n != null) String.format(java.util.Locale.US, "Match score %.2f, needs %.2f", s, n) else ""
+                    ui = UI.FaceDone(FaceKind.MISMATCH, detail)
+                } else if (!a.retry) {
+                    fb.error(); ui = UI.FaceDone(FaceKind.UNKNOWN, a.reason)
+                } else {
+                    faceLast = a.reason                  // keep trying until the timer runs out
+                }
+            }
+            is FaceAnswer.Down -> { fb.error(); ui = UI.FaceDone(FaceKind.UNKNOWN, a.why) }
+            is FaceAnswer.Problem -> {
+                fb.error()
+                problem = when (a.why) { Why.CLOCK -> Problem.CLOCK; Why.PINNED -> Problem.CERT; else -> Problem.REVOKED }
+                ui = UI.Scanning
+            }
+        }
+    }
+
+    fun onPhoto(b: ByteArray) {
+        val c = creds ?: return
+        if (ui !is UI.Face || faceBusy) return
+        faceBusy = true
+        scope.launch {
+            try {
+                val a = withContext(Dispatchers.IO) { PiClient.face(c, b) }
+                applyFace(a)
+            } finally { faceBusy = false }
+        }
+    }
 
     fun onScan(s: Scan) {
         val now = System.currentTimeMillis()
@@ -179,7 +265,12 @@ fun App(act: MainActivity) {
         scope.launch {
             try {
                 when (val a = withContext(Dispatchers.IO) { PiClient.scan(c, s.text) }) {
-                    is Answer.Ok -> if (a.allowed) { fb.allowed(); ui = UI.Result(Kind.ALLOWED, a.reason) }
+                    is Answer.Ok -> if (a.allowed) {
+                        if (a.faceCheck) {     // the terminal itself says it is holding this card for the face step
+                            // only allowed people get a face check, and they get the verdict after it, not before
+                            fb.scanned(); faceReason = a.reason; faceLast = ""; ui = UI.Face
+                        } else { fb.allowed(); ui = UI.Result(Kind.ALLOWED, a.reason) }
+                    }
                                     else { fb.rejected(); ui = UI.Result(Kind.REJECTED, a.reason) }
                     Answer.Ignored -> { fb.tick(); ui = UI.Result(Kind.DUP, "Same card was just scanned") }
                     is Answer.Down -> { fb.error(); ui = UI.Result(Kind.DOWN, a.why) }
@@ -197,7 +288,10 @@ fun App(act: MainActivity) {
     }
 
     BackHandler(enabled = stack.size > 1) { pop() }
-    BackHandler(enabled = dest == Dest.SCAN && ui !is UI.Scanning) { ui = UI.Scanning }
+    BackHandler(enabled = dest == Dest.SCAN && ui !is UI.Scanning) {
+        val u = ui          // Back never allows anyone: during the face step or an amber screen it means "do not allow"
+        if (u is UI.Face || (u is UI.FaceDone && u.kind != FaceKind.MATCH)) refuseFace() else endFace()
+    }
 
     Box(Modifier.fillMaxSize().background(C.s950)) {
         val c = creds
@@ -214,21 +308,28 @@ fun App(act: MainActivity) {
                     }
                 } else {
                     val clockBad = status?.optBoolean("clock_ok", true) == false
+                    val logBad = status?.optBoolean("log_ok", true) == false
                     ScanScreen(
                         status = when {
                             c == null || capture -> "Capture mode, no terminal"
                             linkUp == false -> "Terminal not reachable"
                             linkUp == null -> "Checking terminal"
                             clockBad -> "Terminal clock wrong"
+                            logBad -> "Terminal cannot save its scan log"
                             else -> "Terminal connected"
                         },
-                        warn = c != null && !capture && (linkUp == false || clockBad),
+                        warn = c != null && !capture && (linkUp == false || clockBad || logBad),
                         onScan = ::onScan,
                         onMenu = ::openMenu,
+                        photoMode = ui is UI.Face,
+                        onPhoto = ::onPhoto,
                     )
                     when (val u = ui) {
                         is UI.Result -> ResultScreen(u)
                         is UI.Raw -> RawScreen(u.s, act) { ui = UI.Scanning }
+                        UI.Face -> FaceStepScreen(faceLast) { skipFace() }
+                        is UI.FaceDone -> FaceDoneScreen(u, onOk = { if (u.kind == FaceKind.MATCH) endFace() else refuseFace() },
+                            onOverride = { overrideFace() })
                         UI.Scanning -> {}
                     }
                 }
@@ -251,7 +352,7 @@ fun App(act: MainActivity) {
                 Dest.SCANS -> ScansScreen(c) { pop() }
                 Dest.ALLOWED -> AllowedScreen(c, status?.optString("mode", "") ?: "", { keepUnlocked[0] = true }) { pop() }
                 Dest.PHONES -> PhonesScreen(c, onForgotSelf = { forget() }) { pop() }
-                Dest.TEST -> TestScreen(c) { pop() }
+                Dest.TEST -> TestScreen(c, status) { pop() }
                 Dest.SETTINGS -> SettingsScreen(
                     c, status, capture, volume,
                     onRefresh = { pollTick++ },
@@ -272,6 +373,15 @@ fun App(act: MainActivity) {
                 pr,
                 onRetry = { problem = null; pollTick++ },
                 onPairAgain = { forget() },
+                onFixClock = if (c?.isAdmin == true) ({
+                    scope.launch {
+                        val cc = creds
+                        if (cc != null) {
+                            withContext(Dispatchers.IO) { PiClient.call(cc, "POST", "/time", JSONObject().put("epoch", System.currentTimeMillis() / 1000), 8000) }
+                            problem = null; pollTick++
+                        }
+                    }
+                }) else null,
             )
         }
     }
@@ -293,6 +403,50 @@ fun ResultScreen(r: UI.Result) {
     ) {
         T(word, 76.sp, fg, Heavy, align = TextAlign.Center)
         T(r.reason, 20.sp, fg, align = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
+    }
+}
+
+/** Face check prompt. A strip at the bottom so the camera stays visible. SKIP gives the allowed verdict without a face check. */
+@Composable
+fun FaceStepScreen(last: String, onSkip: () -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xE6141516))
+                .systemBarsPadding().padding(24.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        ) {
+            T("FACE CHECK", 32.sp, C.s100, Heavy)
+            T("Turn the card over and hold the PHOTO side in the frame. The person looks at the terminal camera.",
+                16.sp, C.s100, modifier = Modifier.padding(top = 8.dp))
+            if (last.isNotBlank()) T(last, 14.sp, C.caution, modifier = Modifier.padding(top = 8.dp))
+            Gap(16)
+            Btn("SKIP", onClick = onSkip)
+        }
+    }
+}
+
+/** Face check result. Only a match goes away by itself: a mismatch or an unclear result waits for staff. */
+@Composable
+fun FaceDoneScreen(r: UI.FaceDone, onOk: () -> Unit, onOverride: () -> Unit = {}) {
+    val (bg, word, line) = when (r.kind) {
+        FaceKind.MATCH -> Triple(C.allow, "ALLOWED", r.detail)       // the one verdict, shown after the face step
+        FaceKind.MISMATCH -> Triple(C.caution, "FACE DOES NOT MATCH", "Check the ID by eye before letting this person in.")
+        FaceKind.UNKNOWN -> Triple(C.caution, "COULD NOT COMPARE", "Check the ID by eye.")
+    }
+    val fg = if (r.kind == FaceKind.MATCH) Color.White else C.s950
+    Column(
+        Modifier.fillMaxSize().pointerInput(Unit) {}.background(bg).systemBarsPadding().padding(24.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive },
+        Arrangement.Center, Alignment.CenterHorizontally,
+    ) {
+        T(word, if (r.kind == FaceKind.MATCH) 76.sp else 48.sp, fg, Heavy, align = TextAlign.Center)
+        if (line.isNotEmpty()) T(line, 20.sp, fg, align = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
+        if (r.kind != FaceKind.MATCH && r.detail.isNotBlank()) T(r.detail, 14.sp, fg, align = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+        if (r.kind != FaceKind.MATCH) {
+            // the receptionist decides: a new haircut, glasses or an old photo can fail the match
+            Gap(24); Btn("ALLOW ANYWAY", filled = true, onClick = onOverride)
+            Gap(10); Btn("DO NOT ALLOW", onClick = onOk)
+        }
     }
 }
 
@@ -320,11 +474,11 @@ fun RawScreen(s: Scan, ctx: Context, done: () -> Unit) {
 }
 
 @Composable
-fun ProblemScreen(p: Problem, onRetry: () -> Unit, onPairAgain: () -> Unit) {
+fun ProblemScreen(p: Problem, onRetry: () -> Unit, onPairAgain: () -> Unit, onFixClock: (() -> Unit)? = null) {
     val pal = palNow()
     val (title, line) = when (p) {
         Problem.REVOKED -> "Phone removed" to "This phone was removed from the terminal. Pair it again to keep scanning."
-        Problem.CLOCK -> "Clocks differ" to "The phone and the terminal disagree about the time. Set this phone's time to automatic. If it already is, the terminal's clock is wrong."
+        Problem.CLOCK -> "Clocks differ" to "The phone and the terminal disagree about the time. Set this phone's time to automatic. If it already is, the terminal's clock is wrong: on an admin phone you can set the terminal to this phone's time below."
         Problem.VERSION -> "Version mismatch" to "This app (version $APP_VERSION) and the terminal software do not match. Update the older one. Scanning is paused so nothing misfires."
         Problem.CERT -> "Terminal changed" to "The terminal's security certificate is not the one this phone paired with. If you reinstalled the terminal software, pair again. If you did not, do not scan."
     }
@@ -341,6 +495,10 @@ fun ProblemScreen(p: Problem, onRetry: () -> Unit, onPairAgain: () -> Unit) {
             if (p == Problem.REVOKED || p == Problem.CERT) {
                 Btn("PAIR AGAIN", filled = true, onClick = onPairAgain)
             } else {
+                if (p == Problem.CLOCK && onFixClock != null) {      // admin phones can put the terminal right from here
+                    Btn("SET TERMINAL TO THIS PHONE'S TIME", onClick = onFixClock)
+                    Gap(10)
+                }
                 Btn("TRY AGAIN", filled = true, onClick = onRetry)
             }
         }
@@ -390,7 +548,7 @@ fun PairScreen(prefs: Prefs, onBack: (() -> Unit)?, onPaired: (Creds) -> Unit, o
                                 }
                             }
                             is Res.Err -> msg = when (r.kind) {
-                                Why.UNREACHABLE -> "Terminal not reachable. Check the address and that this phone is on the same Wi-Fi."
+                                Why.UNREACHABLE -> "${r.msg.ifBlank { "Terminal not reachable" }}. Check the address and that this phone is on the same Wi-Fi."
                                 Why.BADCODE -> "Wrong or expired code. Run sudo vigil-admin pair on the terminal for a new one."
                                 Why.RATE -> "Too many tries. Wait ${r.retry} seconds."
                                 else -> r.msg

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#141516"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="apple-touch-icon.png"><title>Get Vigil</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Roboto+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--s950:#141516;--s900:#1c1d1f;--s700:#3a3c3f;--s400:#8e9094;--s100:#e9e8e5;box-sizing:border-box}
+*{box-sizing:inherit;margin:0}html,body{background:var(--s950);color:var(--s100);font-family:-apple-system,Inter,Roboto,sans-serif;min-height:100%}
+body{padding:calc(env(safe-area-inset-top,0px) + 28px) 24px calc(env(safe-area-inset-bottom,0px) + 32px);max-width:520px;margin:0 auto}
+.heavy{font-family:"Roboto Condensed","Arial Narrow",sans-serif;font-weight:700;text-transform:uppercase;letter-spacing:2px}
+h1{font-size:52px;line-height:1}.lead{color:var(--s400);margin:12px 0 28px;line-height:1.45}
+a.btn,button{display:flex;align-items:center;justify-content:center;width:100%;height:56px;font:inherit;font-size:17px;border:1.5px solid var(--s100);background:transparent;color:var(--s100);text-decoration:none;border-radius:4px;cursor:pointer;margin-bottom:12px}
+.fill{background:var(--s100)!important;color:var(--s950)!important}a.btn:active,button:active{background:var(--s700)}
+.small{color:var(--s400);font-size:14px;line-height:1.5;margin-top:18px}.small a{color:var(--s100)}
+#sheet{position:fixed;inset:0;background:#141516f2;display:none;flex-direction:column;justify-content:center;padding:28px}
+#sheet.on{display:flex}#sheet ol{margin:18px 0 28px 22px;line-height:1.9;font-size:19px}
+</style></head><body>
+<h1 class="heavy">Vigil</h1>
+<p class="lead">Scan IDs with your phone's camera. Works on its own, with or without a terminal. Pick your phone below.</p>
+<a class="btn fill heavy" id="android" href="https://github.com/fayiso2004-bit/vigil-android/releases/latest/download/vigil.apk">Download for Android</a>
+<button class="fill heavy" id="ios">Install on iPhone</button>
+<a class="btn heavy" href="scan.html">Open in browser</a>
+<p class="small">Android: tap the file when it downloads and allow "install unknown apps" if asked.<br>iPhone: Apple does not allow a one-tap install for apps outside the App Store. The button shows the two taps.<br>Have a terminal? Open the scanner, tap the menu (top left) and connect it.</p>
+<div id="sheet"><h1 class="heavy">Two taps</h1>
+<ol><li>Tap the <b>Share</b> button (square with an arrow) in Safari.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol>
+<button class="fill heavy" id="ok">Got it</button></div>
+<script>
+const ua = navigator.userAgent || "", ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+if (navigator.standalone) location.replace("scan.html");
+const A = document.getElementById("android"), I = document.getElementById("ios");
+if (ios) { A.classList.remove("fill"); A.parentNode.insertBefore(I, A); }
+else if (/Android/.test(ua)) { I.classList.remove("fill"); }
+document.getElementById("ios").onclick = () => document.getElementById("sheet").classList.add("on");
+document.getElementById("ok").onclick = () => document.getElementById("sheet").classList.remove("on");
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script></body></html>

@@ -56,15 +56,25 @@ import java.util.concurrent.Executors
 
 /** Full-bleed camera, corner brackets, torch, tap to focus, a status chip. Always dark. */
 @Composable
-fun ScanScreen(status: String, warn: Boolean, onScan: (Scan) -> Unit, onMenu: () -> Unit) {
+fun ScanScreen(
+    status: String, warn: Boolean, onScan: (Scan) -> Unit, onMenu: () -> Unit,
+    photoMode: Boolean = false, onPhoto: (ByteArray) -> Unit = {},
+) {
     val act = LocalContext.current as ComponentActivity
     val cur by rememberUpdatedState(onScan)
+    val curPhoto by rememberUpdatedState(onPhoto)
     var pv by remember { mutableStateOf<PreviewView?>(null) }
     var cam by remember { mutableStateOf<Camera?>(null) }
     var torch by remember { mutableStateOf(false) }
     var camError by remember { mutableStateOf(false) }
     val exec = remember { Executors.newSingleThreadExecutor() }
-    val analyzer = remember { ScanAnalyzer { s -> ContextCompat.getMainExecutor(act).execute { cur(s) } } }
+    val analyzer = remember {
+        ScanAnalyzer(
+            { s -> ContextCompat.getMainExecutor(act).execute { cur(s) } },
+            { b -> ContextCompat.getMainExecutor(act).execute { curPhoto(b) } },
+        )
+    }
+    LaunchedEffect(photoMode) { analyzer.photoMode = photoMode }
     DisposableEffect(Unit) { onDispose { exec.shutdown(); analyzer.close() } }
 
     DisposableEffect(pv) {

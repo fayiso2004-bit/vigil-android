@@ -1,0 +1,15 @@
+VIGIL ANDROID - WHAT IS LEFT TO DO  (fixed10, app 0.3.6)
+
+DONE (could NOT be compiled where I work: please build it)
+- Scan warning: when the Pi reports it cannot save its scan log, the scan screen status says "Terminal cannot save its scan log"
+  (amber) and Admin -> Status shows "Scan log: Cannot be saved. Check the SD card." It clears itself when the Pi can write again.
+  Needs the Pi from vigil-pi fixed14 (older Pi = no warning, nothing breaks).
+- Speed: one TLS setup is reused per paired terminal, instead of a new one for every scan and every 5-second status check.
+- Clearer errors: "Terminal did not answer in time", "Terminal address not found", "Terminal refused the connection",
+  "Secure connection to the terminal failed" (was always "Terminal not reachable").
+- Version 0.3.6 (versionCode 9) so it installs over the old app.
+
+STILL TO DO
+1. Build it: GitHub -> Actions -> "Build APK". If it fails, send me the log and I will fix it first.
+2. After it installs: pair, scan a card, then stop the Pi service and check the new error text appears.
+3. Real-device test of the face step and camera on your phone.

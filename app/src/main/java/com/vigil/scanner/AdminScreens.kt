@@ -52,7 +52,7 @@ import java.util.Date
 import java.util.Locale
 
 fun errLine(e: Res.Err): String = when (e.kind) {
-    Why.UNREACHABLE -> "Terminal not reachable"
+    Why.UNREACHABLE -> e.msg.ifBlank { "Terminal not reachable" }
     Why.FORBIDDEN -> "This phone is not an admin phone"
     Why.RATE -> "Too many tries. Wait ${e.retry} seconds."
     Why.REVOKED -> "This phone was removed from the terminal"
@@ -62,6 +62,19 @@ fun errLine(e: Res.Err): String = when (e.kind) {
 
 fun fmtTime(ts: Long): String =
     if (ts <= 0L) "Never" else SimpleDateFormat("dd MMM HH:mm:ss", Locale.getDefault()).format(Date(ts * 1000))
+
+fun fmtFull(ts: Long): String = SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault()).format(Date(ts * 1000))
+
+/** "2026-12-31" + "14:30" in this phone's time zone -> seconds since 1970. Throws if it is not exactly that shape. */
+fun parseDateTime(d: String, t: String): Long {
+    val f = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    f.isLenient = false
+    val text = d.trim() + " " + t.trim()
+    val pos = java.text.ParsePosition(0)
+    val x = f.parse(text, pos)
+    if (x == null || pos.index != text.length) throw IllegalArgumentException("bad date")
+    return x.time / 1000
+}
 
 fun fmtDay(ts: Long): String = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(ts * 1000))
 
@@ -202,6 +215,10 @@ fun AdminHome(c: Creds, status: JSONObject?, linkUp: Boolean?, onRefresh: () -> 
                 Rule()
                 Stat("Clock", if (clockOk) "Correct" else "Wrong", if (clockOk) C.allow else C.caution)
                 Rule()
+                if (!s.optBoolean("log_ok", true)) {
+                    Stat("Scan log", "Cannot be saved. Check the SD card.", C.caution)
+                    Rule()
+                }
                 Stat("Rule", if (mode == "age") "Age ${s.optInt("min_age", 18)} and over" else "Allowed list")
                 Rule()
                 Stat("Allowed list", "${s.optInt("allowed_count", 0)} entries")
@@ -210,11 +227,11 @@ fun AdminHome(c: Creds, status: JSONObject?, linkUp: Boolean?, onRefresh: () -> 
                 Rule()
                 Stat("Phones", "${s.optInt("phones", 0)} paired")
                 Rule()
-                Stat("Unlock time", "${s.optDouble("unlock_seconds", 0.0)} s")
+                Stat("Door lock", if (s.optBoolean("relay", true)) "Unlock time ${s.optDouble("unlock_seconds", 0.0)} s" else "None set up")
                 Rule()
                 Stat("Hardware", if (s.optString("hardware") == "real") "Real" else "Simulated")
                 Rule()
-                Stat("Camera check", if (s.optString("face") == "presence") "Face must be present" else "Off")
+                Stat("Camera check", when (s.optString("face")) { "presence" -> "Face must be present"; "match" -> "Face match, staff decide"; else -> "Off" })
                 Rule()
                 Stat("Bluetooth gun", when (s.optString("gun")) { "connected" -> "Connected"; "waiting" -> "Waiting"; else -> "Off" })
                 Rule()
@@ -528,7 +545,8 @@ fun PhonesScreen(c: Creds, onForgotSelf: () -> Unit, onBack: () -> Unit) {
 // ---------------------------------------------------------------- Hardware test
 
 @Composable
-fun TestScreen(c: Creds, onBack: () -> Unit) {
+fun TestScreen(c: Creds, status: JSONObject?, onBack: () -> Unit) {
+    val lockFitted = status?.optBoolean("relay", true) ?: true    // old terminals send nothing: assume a lock
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -555,9 +573,14 @@ fun TestScreen(c: Creds, onBack: () -> Unit) {
             Gap(10)
             Btn("CAMERA", enabled = !busy) { run("camera") }
             Gap(10)
-            Btn("ALL EXCEPT THE LOCK", enabled = !busy) { run("all") }
-            Gap(10)
-            Btn("OPEN THE LOCK", filled = true, enabled = !busy) { confirmRelay = true }
+            Btn(if (lockFitted) "ALL EXCEPT THE LOCK" else "ALL TESTS", enabled = !busy) { run("all") }
+            if (lockFitted) {
+                Gap(10)
+                Btn("OPEN THE LOCK", filled = true, enabled = !busy) { confirmRelay = true }
+            } else {
+                Gap(10)
+                Note("No lock is set up on this terminal, so there is no lock test.")
+            }
             Gap(16)
             val r = result
             if (busy) Note("Testing.")
@@ -592,12 +615,23 @@ fun SettingsScreen(
     var busy by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
     var forgetMsg by remember { mutableStateOf("") }
+    var dup by remember { mutableStateOf(3.0) }
+    var thr by remember { mutableStateOf<Double?>(null) }          // null = face match is off on this terminal
+    var days by remember { mutableStateOf(90) }
+    var timeMsg by remember { mutableStateOf("") }
+    var timeBusy by remember { mutableStateOf(false) }
+    var tDate by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
+    var tTime by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.US).format(Date())) }
+    var confirmTime by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(status != null) {
         val s = status
         if (!loaded && s != null) {
             mode = s.optString("mode", "age").let { if (it == "list") "list" else "age" }
             minAge = s.optInt("min_age", 18).coerceIn(1, 99)
             unlock = s.optDouble("unlock_seconds", 3.0).coerceIn(0.5, 30.0)
+            dup = s.optDouble("dup_window", 3.0).coerceIn(0.5, 30.0)
+            thr = if (s.has("match_threshold") && !s.isNull("match_threshold")) s.optDouble("match_threshold", 0.30).coerceIn(0.05, 0.95) else null
+            days = s.optInt("log_retention_days", 90).coerceIn(1, 3650)
             loaded = true
         }
     }
@@ -631,17 +665,44 @@ fun SettingsScreen(
                         }
                         Gap(12)
                     }
+                    if (status?.optBoolean("relay", true) != false) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Lbl("Unlock time, seconds"); T(String.format(Locale.US, "%.1f", unlock), 22.sp, p.text, Heavy, tnum = true) }
                         SmallBtn("−", "Shorter unlock time", unlock > 0.5) { unlock = (unlock - 0.5).coerceAtLeast(0.5) }
                         Spacer(Modifier.width(8.dp))
                         SmallBtn("+", "Longer unlock time", unlock < 30.0) { unlock = (unlock + 0.5).coerceAtMost(30.0) }
                     }
+                    }
+                    Gap(12)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) { Lbl("Same card ignored for, seconds"); T(String.format(Locale.US, "%.1f", dup), 22.sp, p.text, Heavy, tnum = true) }
+                        SmallBtn("−", "Shorter duplicate window", dup > 0.5) { dup = (dup - 0.5).coerceAtLeast(0.5) }
+                        Spacer(Modifier.width(8.dp))
+                        SmallBtn("+", "Longer duplicate window", dup < 30.0) { dup = (dup + 0.5).coerceAtMost(30.0) }
+                    }
+                    val t = thr
+                    if (t != null) {
+                        Gap(12)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) { Lbl("Face match strictness (higher = stricter)"); T(String.format(Locale.US, "%.2f", t), 22.sp, p.text, Heavy, tnum = true) }
+                            SmallBtn("−", "Less strict", t > 0.05) { thr = (Math.round((t - 0.05) * 100) / 100.0).coerceAtLeast(0.05) }
+                            Spacer(Modifier.width(8.dp))
+                            SmallBtn("+", "More strict", t < 0.95) { thr = (Math.round((t + 0.05) * 100) / 100.0).coerceAtMost(0.95) }
+                        }
+                    }
+                    Gap(12)
+                    Lbl("Keep the scan log for")
+                    Gap(8)
+                    val keep = listOf(30, 90, 365)
+                    Seg(listOf("30 days", "90 days", "1 year"), keep.indexOf(days)) { days = keep[it] }
+                    if (days !in keep) { Gap(6); Note("Now $days days. Pick one to change it.") }
                     Gap(16)
                     Btn(if (busy) "SAVING" else "SAVE DOOR RULE", filled = true, enabled = !busy) {
                         busy = true; msg = ""
                         scope.launch {
                             val body = JSONObject().put("mode", mode).put("min_age", minAge).put("unlock_seconds", unlock)
+                                .put("dup_window", dup).put("log_retention_days", days)
+                            thr?.let { body.put("match_threshold", it) }
                             when (val r = PiClient.api(c, "POST", "/settings", body)) {
                                 is Res.Ok -> { msg = "Saved on the terminal."; onRefresh() }
                                 is Res.Err -> msg = errLine(r)
@@ -651,6 +712,32 @@ fun SettingsScreen(
                     }
                     if (msg.isNotEmpty()) { Gap(10); Warn(msg) }
                 }
+                Gap(24)
+                Lbl("Terminal time")
+                Gap(8)
+                val canSet = status?.optBoolean("can_set_time", true) != false
+                Card {
+                    Stat("Terminal clock", fmtTime(status?.optLong("now", 0L) ?: 0L))
+                    Rule()
+                    Stat("This phone", fmtTime(System.currentTimeMillis() / 1000))
+                }
+                Gap(12)
+                Field(tDate, { tDate = it }, "Date", "2026-12-31", KeyboardType.Ascii, mono = true)
+                Gap(10)
+                Field(tTime, { tTime = it }, "Time, 24 hour", "14:30", KeyboardType.Ascii, mono = true)
+                Gap(12)
+                Btn("SET TO THE TIME ABOVE", enabled = canSet && !timeBusy) {
+                    val e = try { parseDateTime(tDate, tTime) } catch (ex: Exception) { null }
+                    if (e == null) timeMsg = "Type the date as 2026-12-31 and the time as 14:30." else { timeMsg = ""; confirmTime = e }
+                }
+                Gap(10)
+                Btn("USE THIS PHONE'S TIME", enabled = canSet && !timeBusy) { timeMsg = ""; confirmTime = System.currentTimeMillis() / 1000 }
+                if (!canSet) {
+                    Gap(6)
+                    Note(if (status?.optBoolean("network_time", false) == true) "The terminal is getting its time from the internet, which takes priority. It cannot be set by hand while that works."
+                         else "This terminal cannot set its own time. Run install.sh on it again.")
+                }
+                if (timeMsg.isNotEmpty()) { Gap(10); Warn(timeMsg) }
                 Gap(24)
             }
             Lbl("Sound volume")
@@ -669,6 +756,22 @@ fun SettingsScreen(
             Gap(10)
             Btn("REMOVE THIS PHONE") { forgetMsg = ""; confirmForget = true }
             if (forgetMsg.isNotEmpty()) { Gap(10); Warn(forgetMsg) }
+        }
+        val ct = confirmTime
+        if (ct != null) {
+            Confirm("Set the time", "Set the terminal's clock to ${fmtFull(ct)}? Scans use this clock to check ages, so be sure it is right.", "SET TIME",
+                onYes = {
+                    confirmTime = null
+                    scope.launch {
+                        timeBusy = true; timeMsg = ""
+                        when (val r = PiClient.api(c, "POST", "/time", JSONObject().put("epoch", ct))) {
+                            is Res.Ok -> { timeMsg = if (r.j.optBoolean("ok")) "Terminal time set." else r.j.optString("detail", "The terminal could not set its time."); onRefresh() }
+                            is Res.Err -> timeMsg = errLine(r)
+                        }
+                        timeBusy = false
+                    }
+                },
+                onNo = { confirmTime = null })
         }
         if (confirmForget) {
             Confirm("Remove this phone", if (c.isAdmin) "This phone forgets the terminal and its pairing, and the terminal stops accepting it. To use it again you need a new pairing code."

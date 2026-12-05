@@ -21,6 +21,7 @@ class Feedback(ctx: Context, volume: Int) {
     init {
         try {
             pool?.let {
+                ids["scan"] = it.load(ctx, R.raw.tone_scan, 1)
                 ids["allowed"] = it.load(ctx, R.raw.tone_allowed, 1)
                 ids["rejected"] = it.load(ctx, R.raw.tone_rejected, 1)
                 ids["error"] = it.load(ctx, R.raw.tone_error, 1)
@@ -39,6 +40,8 @@ class Feedback(ctx: Context, volume: Int) {
     }
 
     fun tick() = buzz(longArrayOf(0, 30))
+    /** Short soft beep: the card was read. Not a verdict. */
+    fun scanned() { buzz(longArrayOf(0, 30)); play("scan") }
     fun allowed() { buzz(longArrayOf(0, 40)); play("allowed") }
     fun rejected() { buzz(longArrayOf(0, 140, 90, 140)); play("rejected") }
     fun error() { buzz(longArrayOf(0, 450)); play("error") }

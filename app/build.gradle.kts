@@ -10,8 +10,8 @@ android {
         applicationId = "com.vigil.scanner"
         minSdk = 26            // Android 8.0 or newer
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 9
+        versionName = "0.3.6"
     }
     // Fixed signing key, so every GitHub build is signed the same way and installs OVER the previous one
     // (a fresh key per build makes Android refuse the update and forces an uninstall, which loses the pairing).
